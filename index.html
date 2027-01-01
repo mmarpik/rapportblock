@@ -253,6 +253,7 @@ textarea:focus, input:focus, button:focus-visible { outline: 2px solid var(--acc
     <div class="settings" id="settings" hidden>
       <div class="calllist"><span>Jag är</span><div class="chips" id="meChips" role="group" aria-label="Jag är"></div></div>
       <div class="calllist"><span>Min chef</span><div class="chips" id="chefChips" role="group" aria-label="Min chef"></div></div>
+      <div class="calllist"><span>Snabbval</span><div class="chips" id="quickChips" role="group" aria-label="Snabbval"></div></div>
       <label for="setMine">Mina signaler<input id="setMine" type="text" autocomplete="off"></label>
       <label for="setRecv">Mottagare<input id="setRecv" type="text" autocomplete="off"></label>
       <p class="hint">Skriv flera med komma. Rapporter går till min chef, men mottagaren kan bytas i varje rapport.</p>
@@ -393,7 +394,7 @@ const FORMS = [
     ],
   },
   {
-    id: 'FEM', title: '5-punkt', group: 'instruktion', desc: 'Pluton- eller kompaniorder. Alla fält får vara tomma. Roller skrivs med prefix, till exempel "Stf: …".',
+    id: 'FEM', title: '5-punkt', group: 'instruktion', desc: 'Pluton- eller kompaniorder. Alla fält får vara tomma. Roller väljs från listan per grupp.',
     labels: true,
     fields: [
       { key: 'E', small: true, label: 'Enhetens bokstav', say: 'Enhetens bokstav', hint: 'Enhetens egen bokstav, till exempel A för pluton A.' },
@@ -514,6 +515,67 @@ const FORMS = [
     ],
   },
   {
+    id: 'MINRAP', title: 'Minrapport', group: 'rapport', desc: 'Läge och utbredning när mineringen påbörjas och när den är slutförd. Minering kortare än 2 timmar behöver inte rapporteras. Rapportera också när egen minering har röjts. MSH PLUT 2016, s. 218.',
+    intro: 'Minrapport', labels: true,
+    fields: [
+      { key: 'S', label: 'Status', say: 'Status', hint: 'Påbörjad, slutförd eller röjd.', chips: ['Påbörjad', 'Slutförd', 'Röjd'] },
+      { key: 'L', label: 'Läge', say: 'Läge', hint: 'Var mineringen ligger, från UPK eller känd plats.' },
+      { key: 'U', label: 'Utbredning', say: 'Utbredning', hint: 'Minlinje eller minruta, och hur stor den är.' },
+    ],
+  },
+  {
+    id: 'MINDET', title: 'Minprotokoll detalj', group: 'mineringar', desc: 'Gruppen fyller i för en minlinje eller minruta, senast när minorna är utlagda, och lämnar till plutonchefen. Baksidan är en skiss. Blankett M7102-582340, MSH TAFÄG 2016, s. 184–186.',
+    labels: true,
+    fields: [
+      { key: 'U', label: 'Utgångspunkt', say: 'Utgångspunkt', hint: 'Koordinater.' },
+      { key: 'R', label: 'Riktning från utgångspunkt till startläge', say: 'Riktning till startläge' },
+      { key: 'S', label: 'Startläge', say: 'Startläge' },
+      { key: 'R', label: 'Riktning från startläge till slutpunkt', say: 'Riktning till slutpunkt' },
+      { key: 'E', label: 'Slutpunkt', say: 'Slutpunkt' },
+      { key: 'A', label: 'Antal och typ av minor', say: 'Minor' },
+      { key: 'B', label: 'Beskrivning av start- och slutpunkt', say: 'Beskrivning' },
+      { key: 'Sk', small: true, label: 'Skiss (baksidan)', say: 'Skiss', hint: 'Beskriv skissen i text om den inte ritas.' },
+    ],
+  },
+  {
+    id: 'MINOV', title: 'Minprotokoll översikt', group: 'mineringar', desc: 'Plutonchefen sammanställer gruppernas detaljprotokoll och bifogar dem. Blankett M7102-582330, MSH TAFÄG 2016, s. 187–188.',
+    labels: true,
+    fields: [
+      { key: 'N', label: 'Nummer', say: 'Nummer', hint: 'Ur förbandets stående order.' },
+      { key: 'K', label: 'Koordinater för varje minlinje eller minruta', say: 'Koordinater' },
+      { key: 'V', label: 'Minvarningsanordningar', say: 'Minvarning' },
+      { key: 'S', label: 'Sammanställning av alla minlinjer och minrutor', say: 'Sammanställning' },
+      { key: 'B', label: 'Bifogade detaljprotokoll', say: 'Bifogat', hint: 'Grupp och nummer.' },
+      { key: 'Sk', small: true, label: 'Översiktsskiss (baksidan)', say: 'Skiss' },
+    ],
+  },
+  {
+    id: 'MINGRP', title: 'Enkelt protokoll', group: 'mineringar', desc: 'Enkelt protokoll för gruppen. I nödfall en enkel skiss. Exempel: "Upprättad minering vid X-Y, radie 25 meter, 4 st [mintyp] med [tändare]." MSH GRUPP 2016, s. 220.',
+    labels: true,
+    fields: [
+      { key: 'N', label: 'Nollpunkt', say: 'Nollpunkt' },
+      { key: 'Nr', small: true, label: 'Nummer', say: 'Nummer' },
+      { key: 'K', label: 'Kompassriktning', say: 'Riktning' },
+      { key: 'L', label: 'Längd', say: 'Längd' },
+      { key: 'A', label: 'Antal minor', say: 'Antal minor' },
+      { key: 'T', label: 'Mintyp', say: 'Mintyp' },
+      { key: 'H', label: 'Minornas läge, höger eller vänster om nollinjen', say: 'Läge' },
+      { key: 'Sk', small: true, label: 'Enkel skiss (i nödfall)', say: 'Skiss' },
+    ],
+  },
+  {
+    id: 'SENSOR', title: 'Sensor', group: 'mineringar', desc: 'Larmmina, CIM (tråd med magnetbrytare) och HvTMM (vibration, IR och kamera). Protokollförs som minor. Handböckerna har ingen egen blankett för sensorer.',
+    labels: true,
+    fields: [
+      { key: 'T', label: 'Typ', say: 'Typ', hint: 'Larmmina, CIM eller HvTMM.', chips: ['Larmmina', 'CIM', 'HvTMM'] },
+      { key: 'P', label: 'Plats', say: 'Plats', hint: 'Koordinater eller UPK.' },
+      { key: 'R', label: 'Riktning', say: 'Riktning' },
+      { key: 'L', label: 'Längd eller radie', say: 'Längd eller radie' },
+      { key: 'U', label: 'Utlagd', say: 'Utlagd', hint: 'Tid för utläggning.', chips: ['{nu}'] },
+      { key: 'I', label: 'Intagen', say: 'Intagen', hint: 'Tid för intagning.', chips: ['{nu}'] },
+    ],
+  },
+  {
     id: '8F', title: '8F', group: 'kontroll', desc: 'Kontroll av eldställning eller stridsställning. Bocka av eller skriv bristen.',
     labels: true,
     fields: [
@@ -529,15 +591,18 @@ const FORMS = [
     ].map(([label, hint], i) => ({ key: i < 8 ? 'F' : '3D', small: i === 8, label, say: label, hint, chips: ['OK', 'Brist: ', 'Ej aktuellt'] })),
   },
 ];
-const GROUPS = ['rapport', 'instruktion', 'kontroll', 'mottagning'];
-const GROUP_NAMES = { rapport: 'Rapporter', instruktion: 'Instruktioner', kontroll: 'Kontroll', mottagning: 'Mottagning' };
+const GROUPS = ['rapport', 'instruktion', 'kontroll', 'mottagning', 'mineringar'];
+const GROUP_NAMES = { rapport: 'Rapporter', instruktion: 'Instruktioner', kontroll: 'Kontroll', mottagning: 'Mottagning', mineringar: 'Mineringar' };
+// Roller i 5-punkt, valda från listan. Kompaniets roller kan vara flera i samma block.
+const ROLES = ['Chef', 'Stf', 'Sjukv', 'Sign'];
 // Knappar i orderpaden. Varje användare ändrar sina egna kategorier i appen.
 const PAD_DEFAULT = [
   { name: 'Enhet', words: ['Grupp', 'EA', 'Pluton', 'AN'] },
   { name: 'Riktning/plats', words: ['Norr', 'Söder', 'Öster', 'Väster', 'Åsen', 'Höjden', 'Skogsbrynet'] },
   { name: 'Verksamhet', words: ['Spaning', 'Anfall', 'Försvar', 'Förflyttning', 'Vila'] },
 ];
-const QUICK = ['FORS', 'BSÖ', '7S'];
+// Snabbval: formulär som visas som knappar överst. Ändras i Min chef-panelen.
+const QUICK_DEFAULT = ['FORS', 'BSÖ', '7S'];
 const COLORS = { gront: 'Grönt', gult: 'Gult', rott: 'Rött' };
 const EXAMPLE = {
   __example: true,
@@ -581,6 +646,7 @@ const state = {
   // Orderpaden: kategorier, och om man knappar eller skriver. padField/padPos gäller aktiv yta, och sparas inte.
   pad: store.get('pad', PAD_DEFAULT),
   padMode: store.get('padMode', 'knappar'),
+  quick: store.get('quick', QUICK_DEFAULT).filter(id => FORMS.some(f => f.id === id)),
 };
 if (!state.mine) state.mine = state.me === 'EA' ? ['EA', 'EA2'] : [state.me];
 if (!state.recv) state.recv = state.to === 'AN' ? ['AN', 'AN2'] : [state.to];
@@ -624,9 +690,10 @@ function renderTop() {
   $('nightBtn').setAttribute('aria-pressed', state.night);
   // Snabba formulär som knappar, resten i en meny.
   const tab = (id, text) => `<button role="tab" data-tab="${esc(id)}" aria-selected="${id === state.tab}">${esc(text)}</button>`;
-  const more = FORMS.filter(f => !QUICK.includes(f.id));
+  const more = FORMS.filter(f => !state.quick.includes(f.id));
   const inMore = more.some(f => f.id === state.tab);
-  $('tabs').innerHTML = QUICK.map(id => tab(id, FORMS.find(f => f.id === id).title)).join('')
+  $('quickChips').innerHTML = FORMS.map(f => `<button data-quick="${esc(f.id)}" aria-pressed="${state.quick.includes(f.id)}">${esc(f.title)}</button>`).join('');
+  $('tabs').innerHTML = state.quick.map(id => tab(id, FORMS.find(f => f.id === id).title)).join('')
     + `<select id="moreSel" aria-label="Fler formulär" class="${inMore ? 'on' : ''}">${inMore ? '' : '<option value="" selected>Fler …</option>'}`
     + GROUPS.map(g => { const fs = more.filter(f => f.group === g); return fs.length ? `<optgroup label="${GROUP_NAMES[g]}">${fs.map(f =>
         `<option value="${esc(f.id)}"${f.id === state.tab ? ' selected' : ''}>${esc(f.title)}</option>`).join('')}</optgroup>` : ''; }).join('')
@@ -891,7 +958,7 @@ function renderForm() {
       if (!ls.length) h += `<p class="hint">Skriv bokstäverna under Enheter under, till exempel EFGH, så visas en block per grupp.</p>`;
       h += [...ls, 'ALLA'].map(L => `<div class="gblock" style="border-left:3px solid #999;padding-left:8px;margin:8px 0">
         <div class="hint">${L === 'ALLA' ? 'Alla' : 'Grupp ' + esc(L)}</div>
-        <label>Roll<input type="text" data-gk="${k}" data-gl="${esc(L)}" data-gf="r" value="${esc(g[L]?.r || '')}"></label>
+        <div class="chips" role="group" aria-label="Roll">${ROLES.map(r => `<button data-grole="${esc(r)}" data-gk="${k}" data-gl="${esc(L)}" aria-pressed="${(g[L]?.r || '').split(', ').includes(r)}">${esc(r)}</button>`).join('')}</div>
         <label>Uppgift<textarea data-gk="${k}" data-gl="${esc(L)}" data-gf="u">${esc(g[L]?.u || '')}</textarea></label></div>`).join('');
     } else if (f.type === 'color') {
       h += `<div class="colors" role="group" aria-label="Stridsvärde">${Object.entries(COLORS).map(([c, t]) =>
@@ -1062,6 +1129,21 @@ document.addEventListener('click', e => {
     state.pad = cats; store.set('pad', cats); state.padEdit = false; renderForm(); toast('Knapparna är sparade.'); return;
   }
   if (b.dataset.act === 'pad-reset') { state.pad = PAD_DEFAULT; store.set('pad', PAD_DEFAULT); state.padEdit = false; renderForm(); toast('Standardknapparna är tillbaka.'); return; }
+  if (b.dataset.quick !== undefined) {
+    // Snabbval: växla formuläret i knappraden. Högst sex.
+    const id = b.dataset.quick;
+    const q = state.quick.includes(id) ? state.quick.filter(x => x !== id) : [...state.quick, id].slice(-6);
+    if (q.length) { state.quick = q; store.set('quick', q); renderTop(); }
+    return;
+  }
+  if (b.dataset.grole !== undefined) {
+    // Roll i 5-punkt: flera kan väljas i samma block, sparas i listans ordning.
+    const k = b.dataset.gk; const g = d[k] ||= {}; const entry = (g[b.dataset.gl] ||= {});
+    const cur = (entry.r || '').split(', ').filter(Boolean);
+    const next = cur.includes(b.dataset.grole) ? cur.filter(r => r !== b.dataset.grole) : [...cur, b.dataset.grole];
+    entry.r = ROLES.filter(r => next.includes(r)).join(', ');
+    touch(fm, k); renderForm(); return;
+  }
   if (b.dataset.chip !== undefined) {
     const k = b.dataset.k; let c = fillChip(b.dataset.chip);
     let cur = (d[k] || '').replace(/\s+$/, ''); const trailing = /\s$/.test(d[k] || '');
