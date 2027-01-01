@@ -152,6 +152,10 @@ textarea:focus, input:focus, button:focus-visible { outline: 2px solid var(--acc
 .skl { stroke: var(--fg); stroke-width: 2; stroke-dasharray: 6 3; }
 .skpend { fill: none; stroke: #c0392b; stroke-width: 1; }
 .skorigin { fill: var(--muted); }
+.skmeas { stroke: #2563eb; stroke-width: 1.6; stroke-dasharray: 4 3; fill: none; }
+.skfull { position: fixed; inset: 0; z-index: 50; background: var(--bg, #fff); overflow: auto; padding: 12px; }
+.skfull .sketch { max-width: min(96vw, 80vh); }
+.skfullbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
 
 .counts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .count { display: flex; flex-direction: column; gap: 4px; }
@@ -663,6 +667,8 @@ const state = {
   quick: store.get('quick', QUICK_DEFAULT).filter(id => FORMS.some(f => f.id === id)),
   // Skissen: vilket symbol som sätts ut, och en minlinjes första punkt (tillfälligt).
   skTool: 'm', skPend: null,
+  // Mätning (ej sparad): första punkten och den färdiga linjen, och vilken skiss som är i stor vy.
+  skMeasPend: null, skMeas: null, skFull: null,
   // Objekt-URL:er för sparade kartor, och vilka som redan lästs in (ej sparas).
   kartUrls: {}, kartLoading: {},
 };
@@ -936,7 +942,9 @@ const sketchCode = (d, k) => [d[k + 'a'], d[k]].filter(Boolean).join('|');
 // bg = { url, x0, x1, y0, y1 } i meter från ankaret. Bilden ritas i skärmens riktning (norr uppåt), utanför den spegelvända gruppen.
 const sketchSvg = (items, k, pend, H = 250, bg = null) => {
   let grid = '';
-  for (let v = -H; v <= H + 0.001; v += H / 4) grid += `<line class="skgrid" x1="${v}" y1="${-H}" x2="${v}" y2="${H}"/><line class="skgrid" x1="${-H}" y1="${v}" x2="${H}" y2="${v}"/>`;
+  // Rutnätet och skalstapeln följer meter: ett steg är 20 m, 50 m eller 200 m beroende på vyn.
+  const st = H >= 1000 ? 200 : H >= 250 ? 50 : 20;
+  for (let v = Math.ceil(-H / st) * st; v <= H; v += st) grid += `<line class="skgrid" x1="${v}" y1="${-H}" x2="${v}" y2="${H}"/><line class="skgrid" x1="${-H}" y1="${v}" x2="${H}" y2="${v}"/>`;
   const r = H * 0.02;
   let inner = `<circle class="skorigin" cx="0" cy="0" r="${H * 0.008}"/>`;
   items.forEach(it => {
@@ -945,8 +953,21 @@ const sketchSvg = (items, k, pend, H = 250, bg = null) => {
     else inner += `<line class="skl" vector-effect="non-scaling-stroke" x1="${it.x1}" y1="${it.y1}" x2="${it.x2}" y2="${it.y2}"/>`;
   });
   if (pend && k && pend.k === k) inner += `<circle class="skpend" cx="${pend.x}" cy="${pend.y}" r="${r}"/>`;
+  // Mätlinjen ritas i skissen. Texter ritas utanför den vända gruppen, så att de står rätt.
+  let measLine = '', outer = '';
+  const mm = state.skMeas && state.skMeas.k === k ? state.skMeas : null;
+  if (mm) {
+    const len = Math.hypot(mm.x2 - mm.x1, mm.y2 - mm.y1);
+    measLine = `<line class="skmeas" vector-effect="non-scaling-stroke" x1="${mm.x1}" y1="${mm.y1}" x2="${mm.x2}" y2="${mm.y2}"/>`;
+    const tx = (mm.x1 + mm.x2) / 2, ty = (mm.y1 + mm.y2) / 2;
+    outer += `<text x="${tx}" y="${-ty}" font-size="${(H * 0.05).toFixed(2)}" text-anchor="middle" fill="#2563eb">${len.toFixed(1)} m</text>`;
+  }
+  // Skalstapel nere till vänster: den är exakt lika lång i meter som den står för.
+  const sl = H >= 1000 ? 200 : H >= 250 ? 50 : 20, sx = -H * 0.9, sy = -H * 0.9;
+  outer += `<line x1="${sx}" y1="${sy}" x2="${sx + sl}" y2="${sy}" stroke="var(--fg)" stroke-width="${(H * 0.01).toFixed(2)}"/>` +
+    `<text x="${sx}" y="${sy + H * 0.05}" font-size="${(H * 0.05).toFixed(2)}" fill="var(--fg)">${sl} m</text>`;
   const img = bg ? `<image href="${bg.url}" x="${bg.x0}" y="${-bg.y1}" width="${bg.x1 - bg.x0}" height="${bg.y1 - bg.y0}" preserveAspectRatio="none"/>` : '';
-  return `<svg class="sketch" viewBox="${-H} ${-H} ${2 * H} ${2 * H}" ${k ? `data-sk="${esc(k)}"` : ''} role="img" aria-label="Skiss">${img}<g transform="scale(1,-1)">${grid}${inner}</g></svg>`;
+  return `<svg class="sketch" viewBox="${-H} ${-H} ${2 * H} ${2 * H}" ${k ? `data-sk="${esc(k)}"` : ''} role="img" aria-label="Skiss">${img}<g transform="scale(1,-1)">${grid}${inner}${measLine}</g>${outer}</svg>`;
 };
 // Bakgrundskarta: ett utdrag centrerat på ankaret. Sparas i den här webbläsaren (IndexedDB), så den finns offline.
 // MGRS på WGS84 (UTM), samma algoritm som Karttjänst (geo/Mgrs.kt). Positioner visas och skrivs i MGRS med 1 m (5 siffror).
@@ -1060,7 +1081,7 @@ const renderSketchField = (i, d) => {
   if (rx) return `<div class="warn">Mottagen skiss, bara läsning.</div>${sketchSvg(parseSketch(rx).items, '', null, H)}`;
   const items = parseSketch(d[k]).items;
   const bg = bgFor(d[k + 'a'], s, z);
-  const tools = [['m', 'Mina'], ['s', 'Sensor'], ['l', 'Minlinje']].map(([t, n]) =>
+  const tools = [['m', 'Mina'], ['s', 'Sensor'], ['l', 'Minlinje'], ['meas', 'Mät avstånd']].map(([t, n]) =>
     `<button data-sktool="${t}" aria-pressed="${state.skTool === t}">${n}</button>`).join('');
   const views = [[100, '200 m'], [250, '500 m'], [1000, '2 km']].map(([v, n]) =>
     `<button data-skview="${v}" data-skf="${k}" aria-pressed="${H === v}">${n}</button>`).join('');
@@ -1068,15 +1089,19 @@ const renderSketchField = (i, d) => {
     `<button data-skmsize="${v}" data-skf="${k}" aria-pressed="${s === v}">${n}</button>`).join('');
   const zooms = [[15, 'Zoom 15'], [16, 'Zoom 16']].map(([v, n]) =>
     `<button data-skmzoom="${v}" data-skf="${k}" aria-pressed="${z === v}"${v === 16 && s > 2000 ? ' disabled' : ''}>${n}</button>`).join('');
-  return `${sketchSvg(items, k, state.skPend, H, bg)}
-    <div class="chips">${tools}<button data-skundo="${k}">Ångra</button><button data-skclear="${k}">Rensa</button></div>
+  const html = `${sketchSvg(items, k, state.skPend, H, bg)}
+    <div class="chips">${tools}<button data-skundo="${k}">Ångra</button><button data-skclear="${k}">Rensa</button><button data-skmeasclear="${k}">Rensa mätning</button><button data-skfull="${k}">Stor vy</button></div>
     <div class="chips"><span class="hint">Visning</span>${views}</div>
     <label class="lbl">Ankare, MGRS<input type="text" data-k="${k}a" value="${esc(d[k + 'a'] || '')}" placeholder="33V XF 12345 67890" autocomplete="off"></label>
     <p class="hint">MGRS med 1 m, till exempel 33V XF 12345 67890. Lat och lon går också att skriva.</p>
     <div class="chips"><button data-skgps="${k}">Hämta min position</button></div>
     <div class="chips"><span class="hint">Karta</span>${sizes}${zooms}<button data-skmap="${k}">Hämta karta</button></div>
     <p class="hint">Karta: © Lantmäteriet, Topografisk webbkarta Nedladdning, raster. CC BY 4.0. Bearbetad.</p>
-    <p class="hint">${items.length} symboler. Kodlängd ${sketchCode(d, k).length} tecken.</p>`;
+    <p class="hint">${items.length} symboler. Kodlängd ${sketchCode(d, k).length} tecken.${state.skMeas && state.skMeas.k === k ? ' Mätlinjen syns i skissen och sparas inte.' : ''}</p>`;
+  // Stor vy: samma skiss i ett eget fönster som täcker hela skärmen.
+  return state.skFull === k
+    ? `<div class="skfull" role="dialog" aria-label="Skiss, stor vy"><div class="skfullbar"><strong>Skiss</strong><button data-skclose="1">Klar</button></div>${html}</div>`
+    : html;
 };
 
 // Orderpaden under ytorna. Knappläge eller skriv-läge, och kategorierna kan ändras här.
@@ -1266,6 +1291,11 @@ document.addEventListener('click', e => {
   const x = Math.round(p.x), y = Math.round(-p.y); // skärmen har y nedåt, skissen norr uppåt
   const H = sv.viewBox.baseVal.width / 2; // den synliga vyns halva bredd, i meter
   if (Math.abs(x) > H || Math.abs(y) > H) return;
+  if (state.skTool === 'meas') {
+    // Två tryck ger en mätlinje. Ett nytt tryckpar ersätter den gamla.
+    if (!state.skMeasPend || state.skMeasPend.k !== k) { state.skMeasPend = { k, x, y }; state.skMeas = null; renderForm(); return; }
+    state.skMeas = { k, x1: state.skMeasPend.x, y1: state.skMeasPend.y, x2: x, y2: y }; state.skMeasPend = null; renderForm(); return;
+  }
   const items = parseSketch(d[k]).items;
   if (state.skTool === 'l') {
     if (!state.skPend || state.skPend.k !== k) { state.skPend = { k, x, y }; renderForm(); return; }
@@ -1348,7 +1378,10 @@ document.addEventListener('click', e => {
     d[k + 'z'] = z; touch(fm, k + 'z'); renderForm(); return;
   }
   if (b.dataset.skmap !== undefined) { hamtaKarta(b.dataset.skmap, d); return; }
-  if (b.dataset.sktool !== undefined) { state.skTool = b.dataset.sktool; state.skPend = null; renderForm(); return; }
+  if (b.dataset.sktool !== undefined) { state.skTool = b.dataset.sktool; state.skPend = null; state.skMeasPend = null; renderForm(); return; }
+  if (b.dataset.skmeasclear !== undefined) { state.skMeas = null; state.skMeasPend = null; renderForm(); return; }
+  if (b.dataset.skfull !== undefined) { state.skFull = b.dataset.skfull; renderForm(); return; }
+  if (b.dataset.skclose !== undefined) { state.skFull = null; renderForm(); return; }
   if (b.dataset.skundo !== undefined) {
     const k = b.dataset.skundo; const items = parseSketch(d[k]).items; items.pop();
     d[k] = items.map(encodeItem).join('|'); state.skPend = null; touch(fm, k); renderForm(); return;
