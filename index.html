@@ -663,6 +663,8 @@ const state = {
   quick: store.get('quick', QUICK_DEFAULT).filter(id => FORMS.some(f => f.id === id)),
   // Skissen: vilket symbol som sätts ut, och en minlinjes första punkt (tillfälligt).
   skTool: 'm', skPend: null,
+  // Objekt-URL:er för sparade kartor, och vilka som redan lästs in (ej sparas).
+  kartUrls: {}, kartLoading: {},
 };
 if (!state.mine) state.mine = state.me === 'EA' ? ['EA', 'EA2'] : [state.me];
 if (!state.recv) state.recv = state.to === 'AN' ? ['AN', 'AN2'] : [state.to];
@@ -914,7 +916,8 @@ const parsePad = s => s.split('\n').map(l => {
 }).filter(Boolean);
 // Skiss: punkter och linjer i meter från ankaret (norr uppåt). Lagras som text: "lat,lon|m10,-20|s5,5|l0,0,30,-10".
 // Ankaret är första delen, utan bokstav. Symbolerna: m = mina, s = sensor, l = minlinje.
-const SKETCH_S = 100;
+// Kartservern för utdrag. Tom tills adressen är bestämd: då visas ett meddelande i stället för att hämta.
+const KARTA_URL = '';
 const parseSketch = code => {
   const parts = (code || '').split('|').filter(Boolean);
   const anchor = parts.length && !/^[msl]/.test(parts[0]) ? parts.shift() : '';
@@ -929,30 +932,82 @@ const parseSketch = code => {
 const encodeItem = it => it.t === 'l' ? `l${it.x1},${it.y1},${it.x2},${it.y2}` : `${it.t}${it.x},${it.y}`;
 // Hela skissen som en sträng, till QR och rapport.
 const sketchCode = (d, k) => [d[k + 'a'], d[k]].filter(Boolean).join('|');
-const sketchSvg = (items, k, pend) => {
-  const S = SKETCH_S; let grid = '';
-  for (let v = -S; v <= S; v += 20) grid += `<line class="skgrid" x1="${v}" y1="${-S}" x2="${v}" y2="${S}"/><line class="skgrid" x1="${-S}" y1="${v}" x2="${S}" y2="${v}"/>`;
-  let inner = '<circle class="skorigin" cx="0" cy="0" r="1.5"/>';
+// H = halva synfältets bredd i meter. Symbolerna följer H, så att de syns lika stora på skärmen oavsett zoom.
+// bg = { url, x0, x1, y0, y1 } i meter från ankaret. Bilden ritas i skärmens riktning (norr uppåt), utanför den spegelvända gruppen.
+const sketchSvg = (items, k, pend, H = 250, bg = null) => {
+  let grid = '';
+  for (let v = -H; v <= H + 0.001; v += H / 4) grid += `<line class="skgrid" x1="${v}" y1="${-H}" x2="${v}" y2="${H}"/><line class="skgrid" x1="${-H}" y1="${v}" x2="${H}" y2="${v}"/>`;
+  const r = H * 0.02;
+  let inner = `<circle class="skorigin" cx="0" cy="0" r="${H * 0.008}"/>`;
   items.forEach(it => {
-    if (it.t === 'm') inner += `<path class="skm" d="M${it.x - 3},${it.y - 3}L${it.x + 3},${it.y + 3}M${it.x + 3},${it.y - 3}L${it.x - 3},${it.y + 3}"/>`;
-    else if (it.t === 's') inner += `<polygon class="sks" points="${it.x},${it.y + 4} ${it.x + 4},${it.y - 3} ${it.x - 4},${it.y - 3}"/>`;
-    else inner += `<line class="skl" x1="${it.x1}" y1="${it.y1}" x2="${it.x2}" y2="${it.y2}"/>`;
+    if (it.t === 'm') inner += `<path class="skm" vector-effect="non-scaling-stroke" d="M${it.x - r},${it.y - r}L${it.x + r},${it.y + r}M${it.x + r},${it.y - r}L${it.x - r},${it.y + r}"/>`;
+    else if (it.t === 's') inner += `<polygon class="sks" points="${it.x},${it.y + r} ${it.x + r},${it.y - r} ${it.x - r},${it.y - r}"/>`;
+    else inner += `<line class="skl" vector-effect="non-scaling-stroke" x1="${it.x1}" y1="${it.y1}" x2="${it.x2}" y2="${it.y2}"/>`;
   });
-  if (pend && k && pend.k === k) inner += `<circle class="skpend" cx="${pend.x}" cy="${pend.y}" r="3"/>`;
-  return `<svg class="sketch" viewBox="${-S} ${-S} ${2 * S} ${2 * S}" ${k ? `data-sk="${esc(k)}"` : ''} role="img" aria-label="Skiss"><g transform="scale(1,-1)">${grid}${inner}</g></svg>`;
+  if (pend && k && pend.k === k) inner += `<circle class="skpend" cx="${pend.x}" cy="${pend.y}" r="${r}"/>`;
+  const img = bg ? `<image href="${bg.url}" x="${bg.x0}" y="${-bg.y1}" width="${bg.x1 - bg.x0}" height="${bg.y1 - bg.y0}" preserveAspectRatio="none"/>` : '';
+  return `<svg class="sketch" viewBox="${-H} ${-H} ${2 * H} ${2 * H}" ${k ? `data-sk="${esc(k)}"` : ''} role="img" aria-label="Skiss">${img}<g transform="scale(1,-1)">${grid}${inner}</g></svg>`;
+};
+// Bakgrundskarta: ett utdrag centrerat på ankaret. Sparas i den här webbläsaren (IndexedDB), så den finns offline.
+const parseAnchor = s => { const n = (s || '').split(/[\s,;]+/).filter(Boolean).map(Number); return n.length === 2 && n.every(Number.isFinite) && Math.abs(n[0]) <= 90 && Math.abs(n[1]) <= 180 ? { lat: n[0], lon: n[1] } : null; };
+const bboxFor = (a, s) => { const half = s / 2; const dlat = half / 111320, dlon = half / (111320 * Math.cos(a.lat * Math.PI / 180)); return { s: a.lat - dlat, n: a.lat + dlat, w: a.lon - dlon, e: a.lon + dlon }; };
+const mapKey = (anchorText, s, z) => `${(anchorText || '').trim()}|${s}|${z}`;
+const kartDb = () => new Promise((res, rej) => { const q = indexedDB.open('rb-kartor', 1); q.onupgradeneeded = () => q.result.createObjectStore('utdrag'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+const kartGet = async key => { const db = await kartDb(); return new Promise((res, rej) => { const r = db.transaction('utdrag').objectStore('utdrag').get(key); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); };
+const kartPut = async (key, v) => { const db = await kartDb(); return new Promise((res, rej) => { const t = db.transaction('utdrag', 'readwrite'); t.objectStore('utdrag').put(v, key); t.oncomplete = () => res(); t.onerror = () => rej(t.error); }); };
+// Läser en sparad karta i bakgrunden och visar den när den är klar. Fel döljs: skissen fungerar utan karta.
+const loadMap = async key => {
+  if (state.kartLoading[key]) return; state.kartLoading[key] = 1;
+  try { const blob = await kartGet(key); if (blob) { state.kartUrls[key] = URL.createObjectURL(blob); renderForm(); } } catch {}
+};
+// Kartbilden i meter från ankaret, eller null om den inte finns än.
+const bgFor = (anchorText, s, z) => {
+  const a = parseAnchor(anchorText); if (!a) return null;
+  const key = mapKey(anchorText, s, z);
+  const url = state.kartUrls[key];
+  if (!url) { loadMap(key); return null; }
+  const half = s / 2;
+  return { url, x0: -half, x1: half, y0: -half, y1: half };
+};
+const hamtaKarta = async (k, d) => {
+  const a = parseAnchor(d[k + 'a']); if (!a) { toast('Ange ankaret först.'); return; }
+  if (!KARTA_URL) { toast('Kartservern är inte inställd än.'); return; }
+  const s = +(d[k + 's']) || 4000, z = +(d[k + 'z']) || 15;
+  const b = bboxFor(a, s); const key = mapKey(d[k + 'a'], s, z);
+  toast('Hämtar karta …');
+  try {
+    const r = await fetch(`${KARTA_URL}/kartutdrag?s=${b.s.toFixed(6)}&w=${b.w.toFixed(6)}&n=${b.n.toFixed(6)}&e=${b.e.toFixed(6)}&z=${z}`);
+    if (!r.ok) throw new Error((await r.text()).slice(0, 200) || r.status);
+    const blob = await r.blob();
+    state.kartUrls[key] = URL.createObjectURL(blob); state.kartLoading[key] = 1;
+    try { await kartPut(key, blob); } catch {}
+    toast('Kartan är hämtad.'); renderForm();
+  } catch (e) { toast('Kunde inte hämta kartan: ' + e.message); }
 };
 // Skissfältet: redigerare för den aktiva rapporten, eller läsning för en mottagen skiss.
 const renderSketchField = (i, d) => {
   const k = 'f' + i;
   const rx = d.__rx && d.__rx[i];
-  if (rx) return `<div class="warn">Mottagen skiss, bara läsning.</div>${sketchSvg(parseSketch(rx).items, '')}`;
+  const H = +(d[k + 'v']) || 250;
+  const s = +(d[k + 's']) || 4000, z = +(d[k + 'z']) || 15;
+  if (rx) return `<div class="warn">Mottagen skiss, bara läsning.</div>${sketchSvg(parseSketch(rx).items, '', null, H)}`;
   const items = parseSketch(d[k]).items;
+  const bg = bgFor(d[k + 'a'], s, z);
   const tools = [['m', 'Mina'], ['s', 'Sensor'], ['l', 'Minlinje']].map(([t, n]) =>
     `<button data-sktool="${t}" aria-pressed="${state.skTool === t}">${n}</button>`).join('');
-  return `${sketchSvg(items, k, state.skPend)}
+  const views = [[100, '200 m'], [250, '500 m'], [1000, '2 km']].map(([v, n]) =>
+    `<button data-skview="${v}" data-skf="${k}" aria-pressed="${H === v}">${n}</button>`).join('');
+  const sizes = [[2000, '2 km'], [4000, '4 km']].map(([v, n]) =>
+    `<button data-skmsize="${v}" data-skf="${k}" aria-pressed="${s === v}">${n}</button>`).join('');
+  const zooms = [[15, 'Zoom 15'], [16, 'Zoom 16']].map(([v, n]) =>
+    `<button data-skmzoom="${v}" data-skf="${k}" aria-pressed="${z === v}"${v === 16 && s > 2000 ? ' disabled' : ''}>${n}</button>`).join('');
+  return `${sketchSvg(items, k, state.skPend, H, bg)}
     <div class="chips">${tools}<button data-skundo="${k}">Ångra</button><button data-skclear="${k}">Rensa</button></div>
+    <div class="chips"><span class="hint">Visning</span>${views}</div>
     <label class="lbl">Ankare, lat och lon<input type="text" data-k="${k}a" value="${esc(d[k + 'a'] || '')}" placeholder="59.33000, 18.06000" autocomplete="off"></label>
     <div class="chips"><button data-skgps="${k}">Hämta min position</button></div>
+    <div class="chips"><span class="hint">Karta</span>${sizes}${zooms}<button data-skmap="${k}">Hämta karta</button></div>
+    <p class="hint">Karta: © Lantmäteriet, Topografisk webbkarta Nedladdning, raster. CC BY 4.0. Bearbetad.</p>
     <p class="hint">${items.length} symboler. Kodlängd ${sketchCode(d, k).length} tecken.</p>`;
 };
 
@@ -1141,7 +1196,8 @@ document.addEventListener('click', e => {
   const pt = sv.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
   const p = pt.matrixTransform(sv.getScreenCTM().inverse());
   const x = Math.round(p.x), y = Math.round(-p.y); // skärmen har y nedåt, skissen norr uppåt
-  if (Math.abs(x) > SKETCH_S || Math.abs(y) > SKETCH_S) return;
+  const H = sv.viewBox.baseVal.width / 2; // den synliga vyns halva bredd, i meter
+  if (Math.abs(x) > H || Math.abs(y) > H) return;
   const items = parseSketch(d[k]).items;
   if (state.skTool === 'l') {
     if (!state.skPend || state.skPend.k !== k) { state.skPend = { k, x, y }; renderForm(); return; }
@@ -1212,6 +1268,18 @@ document.addEventListener('click', e => {
     state.pad = cats; store.set('pad', cats); state.padEdit = false; renderForm(); toast('Knapparna är sparade.'); return;
   }
   if (b.dataset.act === 'pad-reset') { state.pad = PAD_DEFAULT; store.set('pad', PAD_DEFAULT); state.padEdit = false; renderForm(); toast('Standardknapparna är tillbaka.'); return; }
+  if (b.dataset.skview !== undefined) { d[b.dataset.skf + 'v'] = +b.dataset.skview; touch(fm, b.dataset.skf + 'v'); renderForm(); return; }
+  if (b.dataset.skmsize !== undefined) {
+    const k = b.dataset.skf; d[k + 's'] = +b.dataset.skmsize;
+    if (d[k + 's'] > 2000 && (+d[k + 'z'] || 15) === 16) d[k + 'z'] = 15;
+    touch(fm, k + 's'); renderForm(); return;
+  }
+  if (b.dataset.skmzoom !== undefined) {
+    const k = b.dataset.skf; const z = +b.dataset.skmzoom;
+    if (z === 16 && (+d[k + 's'] || 4000) > 2000) { toast('Zoom 16 finns bara för 2 km.'); return; }
+    d[k + 'z'] = z; touch(fm, k + 'z'); renderForm(); return;
+  }
+  if (b.dataset.skmap !== undefined) { hamtaKarta(b.dataset.skmap, d); return; }
   if (b.dataset.sktool !== undefined) { state.skTool = b.dataset.sktool; state.skPend = null; renderForm(); return; }
   if (b.dataset.skundo !== undefined) {
     const k = b.dataset.skundo; const items = parseSketch(d[k]).items; items.pop();
