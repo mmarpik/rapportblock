@@ -145,6 +145,13 @@ textarea:focus, input:focus, button:focus-visible { outline: 2px solid var(--acc
   border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; min-height: 44px; cursor: pointer;
 }
 .padwords button:active { background: var(--accent); color: var(--accent-fg); }
+.sketch { width: 100%; max-width: 360px; height: auto; aspect-ratio: 1; display: block; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; touch-action: none; }
+.skgrid { stroke: var(--line); stroke-width: .4; }
+.skm { stroke: #c0392b; stroke-width: 2.2; fill: none; }
+.sks { fill: #2563eb; }
+.skl { stroke: var(--fg); stroke-width: 2; stroke-dasharray: 6 3; }
+.skpend { fill: none; stroke: #c0392b; stroke-width: 1; }
+.skorigin { fill: var(--muted); }
 
 .counts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .count { display: flex; flex-direction: column; gap: 4px; }
@@ -534,7 +541,7 @@ const FORMS = [
       { key: 'E', label: 'Slutpunkt', say: 'Slutpunkt' },
       { key: 'A', label: 'Antal och typ av minor', say: 'Minor' },
       { key: 'B', label: 'Beskrivning av start- och slutpunkt', say: 'Beskrivning' },
-      { key: 'Sk', small: true, label: 'Skiss (baksidan)', say: 'Skiss', hint: 'Beskriv skissen i text om den inte ritas.' },
+      { key: 'Sk', small: true, label: 'Skiss (baksidan)', say: 'Skiss', type: 'sketch' },
     ],
   },
   {
@@ -546,7 +553,7 @@ const FORMS = [
       { key: 'V', label: 'Minvarningsanordningar', say: 'Minvarning' },
       { key: 'S', label: 'Sammanställning av alla minlinjer och minrutor', say: 'Sammanställning' },
       { key: 'B', label: 'Bifogade detaljprotokoll', say: 'Bifogat', hint: 'Grupp och nummer.' },
-      { key: 'Sk', small: true, label: 'Översiktsskiss (baksidan)', say: 'Skiss' },
+      { key: 'Sk', small: true, label: 'Översiktsskiss (baksidan)', say: 'Skiss', type: 'sketch' },
     ],
   },
   {
@@ -560,7 +567,7 @@ const FORMS = [
       { key: 'A', label: 'Antal minor', say: 'Antal minor' },
       { key: 'T', label: 'Mintyp', say: 'Mintyp' },
       { key: 'H', label: 'Minornas läge, höger eller vänster om nollinjen', say: 'Läge' },
-      { key: 'Sk', small: true, label: 'Enkel skiss (i nödfall)', say: 'Skiss' },
+      { key: 'Sk', small: true, label: 'Enkel skiss (i nödfall)', say: 'Skiss', type: 'sketch' },
     ],
   },
   {
@@ -573,6 +580,13 @@ const FORMS = [
       { key: 'L', label: 'Längd eller radie', say: 'Längd eller radie' },
       { key: 'U', label: 'Utlagd', say: 'Utlagd', hint: 'Tid för utläggning.', chips: ['{nu}'] },
       { key: 'I', label: 'Intagen', say: 'Intagen', hint: 'Tid för intagning.', chips: ['{nu}'] },
+    ],
+  },
+  {
+    id: 'SKISS', title: 'Skiss', group: 'mineringar', desc: 'Egen skiss med mina, sensor och minlinje. Ankaret är en position i lat, lon, och punkterna är meter från ankaret, norr uppåt. Skissen kan även läggas in i minprotokollen.',
+    labels: true,
+    fields: [
+      { key: 'S', label: 'Skiss', say: 'Skiss', type: 'sketch', hint: 'Tryck för att sätta ut symbol. Minlinje: två tryck, start och slut. Skalan är 200 m.' },
     ],
   },
   {
@@ -647,6 +661,8 @@ const state = {
   pad: store.get('pad', PAD_DEFAULT),
   padMode: store.get('padMode', 'knappar'),
   quick: store.get('quick', QUICK_DEFAULT).filter(id => FORMS.some(f => f.id === id)),
+  // Skissen: vilket symbol som sätts ut, och en minlinjes första punkt (tillfälligt).
+  skTool: 'm', skPend: null,
 };
 if (!state.mine) state.mine = state.me === 'EA' ? ['EA', 'EA2'] : [state.me];
 if (!state.recv) state.recv = state.to === 'AN' ? ['AN', 'AN2'] : [state.to];
@@ -716,6 +732,10 @@ function fieldText(f, i, d) {
     if (extra) parts.push(extra);
     return parts.length ? parts.join('. ') : (f.empty || '');
   }
+  if (f.type === 'sketch') {
+    const items = parseSketch(d['f' + i]).items; const c = t => items.filter(x => x.t === t).length;
+    return [c('m') ? `${c('m')} mina` : '', c('s') ? `${c('s')} sensor` : '', c('l') ? `${c('l')} minlinje` : ''].filter(Boolean).join(', ');
+  }
   if (f.type === 'groups') {
     const g = groupData(d);
     return [...groupLetters(d.f2), 'ALLA'].map(L => [g[L]?.r ? g[L].r + ': ' : '', g[L]?.u || ''].join('').trim()
@@ -749,7 +769,7 @@ function writtenText(fm, d, w = nowWho(fm, d)) {
 const QR_HEAD = /^Rapportblock (\S+) (\d{6}) (.+?)(?:→(.+))?$/;
 function qrText(fm, d, w = nowWho(fm, d)) {
   const head = `Rapportblock ${fm.id} ${tnrAt(new Date(w.ts))} ${w.me}${isReport(fm) && w.to ? '→' + w.to : ''}`;
-  return [head, ...fieldRows(fm, d).map(r => `${r.f.key} ${r.f.label}: ${r.v}`)].join('\n');
+  return [head, ...fieldRows(fm, d).map(r => `${r.f.key} ${r.f.label}: ${r.f.type === 'sketch' ? sketchCode(d, 'f' + r.i) : r.v}`)].join('\n');
 }
 // Tillbaka från QR-text till ett loggat utkast. Rader utan rubrik hör till fältet ovanför.
 function parseQr(text) {
@@ -892,6 +912,50 @@ const parsePad = s => s.split('\n').map(l => {
   const words = i < 0 ? [] : l.slice(i + 1).split(',').map(w => w.trim()).filter(Boolean);
   return name && words.length ? { name, words } : null;
 }).filter(Boolean);
+// Skiss: punkter och linjer i meter från ankaret (norr uppåt). Lagras som text: "lat,lon|m10,-20|s5,5|l0,0,30,-10".
+// Ankaret är första delen, utan bokstav. Symbolerna: m = mina, s = sensor, l = minlinje.
+const SKETCH_S = 100;
+const parseSketch = code => {
+  const parts = (code || '').split('|').filter(Boolean);
+  const anchor = parts.length && !/^[msl]/.test(parts[0]) ? parts.shift() : '';
+  const items = parts.map(p => {
+    const t = p[0]; const n = p.slice(1).split(',').map(Number);
+    if ((t === 'm' || t === 's') && n.length === 2 && n.every(Number.isFinite)) return { t, x: n[0], y: n[1] };
+    if (t === 'l' && n.length === 4 && n.every(Number.isFinite)) return { t, x1: n[0], y1: n[1], x2: n[2], y2: n[3] };
+    return null;
+  }).filter(Boolean);
+  return { anchor, items };
+};
+const encodeItem = it => it.t === 'l' ? `l${it.x1},${it.y1},${it.x2},${it.y2}` : `${it.t}${it.x},${it.y}`;
+// Hela skissen som en sträng, till QR och rapport.
+const sketchCode = (d, k) => [d[k + 'a'], d[k]].filter(Boolean).join('|');
+const sketchSvg = (items, k, pend) => {
+  const S = SKETCH_S; let grid = '';
+  for (let v = -S; v <= S; v += 20) grid += `<line class="skgrid" x1="${v}" y1="${-S}" x2="${v}" y2="${S}"/><line class="skgrid" x1="${-S}" y1="${v}" x2="${S}" y2="${v}"/>`;
+  let inner = '<circle class="skorigin" cx="0" cy="0" r="1.5"/>';
+  items.forEach(it => {
+    if (it.t === 'm') inner += `<path class="skm" d="M${it.x - 3},${it.y - 3}L${it.x + 3},${it.y + 3}M${it.x + 3},${it.y - 3}L${it.x - 3},${it.y + 3}"/>`;
+    else if (it.t === 's') inner += `<polygon class="sks" points="${it.x},${it.y + 4} ${it.x + 4},${it.y - 3} ${it.x - 4},${it.y - 3}"/>`;
+    else inner += `<line class="skl" x1="${it.x1}" y1="${it.y1}" x2="${it.x2}" y2="${it.y2}"/>`;
+  });
+  if (pend && k && pend.k === k) inner += `<circle class="skpend" cx="${pend.x}" cy="${pend.y}" r="3"/>`;
+  return `<svg class="sketch" viewBox="${-S} ${-S} ${2 * S} ${2 * S}" ${k ? `data-sk="${esc(k)}"` : ''} role="img" aria-label="Skiss"><g transform="scale(1,-1)">${grid}${inner}</g></svg>`;
+};
+// Skissfältet: redigerare för den aktiva rapporten, eller läsning för en mottagen skiss.
+const renderSketchField = (i, d) => {
+  const k = 'f' + i;
+  const rx = d.__rx && d.__rx[i];
+  if (rx) return `<div class="warn">Mottagen skiss, bara läsning.</div>${sketchSvg(parseSketch(rx).items, '')}`;
+  const items = parseSketch(d[k]).items;
+  const tools = [['m', 'Mina'], ['s', 'Sensor'], ['l', 'Minlinje']].map(([t, n]) =>
+    `<button data-sktool="${t}" aria-pressed="${state.skTool === t}">${n}</button>`).join('');
+  return `${sketchSvg(items, k, state.skPend)}
+    <div class="chips">${tools}<button data-skundo="${k}">Ångra</button><button data-skclear="${k}">Rensa</button></div>
+    <label class="lbl">Ankare, lat och lon<input type="text" data-k="${k}a" value="${esc(d[k + 'a'] || '')}" placeholder="59.33000, 18.06000" autocomplete="off"></label>
+    <div class="chips"><button data-skgps="${k}">Hämta min position</button></div>
+    <p class="hint">${items.length} symboler. Kodlängd ${sketchCode(d, k).length} tecken.</p>`;
+};
+
 // Orderpaden under ytorna. Knappläge eller skriv-läge, och kategorierna kan ändras här.
 function renderPad(fm) {
   const k = state.padField || 'f0';
@@ -960,6 +1024,8 @@ function renderForm() {
         <div class="hint">${L === 'ALLA' ? 'Alla' : 'Grupp ' + esc(L)}</div>
         <div class="chips" role="group" aria-label="Roll">${ROLES.map(r => `<button data-grole="${esc(r)}" data-gk="${k}" data-gl="${esc(L)}" aria-pressed="${(g[L]?.r || '').split(', ').includes(r)}">${esc(r)}</button>`).join('')}</div>
         <label>Uppgift<textarea data-gk="${k}" data-gl="${esc(L)}" data-gf="u">${esc(g[L]?.u || '')}</textarea></label></div>`).join('');
+    } else if (f.type === 'sketch') {
+      h += renderSketchField(i, d);
     } else if (f.type === 'color') {
       h += `<div class="colors" role="group" aria-label="Stridsvärde">${Object.entries(COLORS).map(([c, t]) =>
         `<button data-c="${c}" data-k="${k}" aria-pressed="${d[k] === c}" ${c === 'gront' ? `id="${fm.id}-${k}"` : ''}>${t}</button>`).join('')}</div>
@@ -1067,6 +1133,23 @@ document.addEventListener('input', e => {
   if (t.dataset.gl) { const g = d[t.dataset.gk] ||= {}; (g[t.dataset.gl] ||= {})[t.dataset.gf] = t.value; touch(fm, t.dataset.gk); }
 });
 
+// Skissen: ett tryck på ytan sätter ut symbolen, och en minlinje får två tryck.
+document.addEventListener('click', e => {
+  const sv = e.target.closest?.('svg[data-sk]'); if (!sv) return;
+  const fm = form(); if (!fm) return;
+  const d = draft(fm.id); const k = sv.dataset.sk;
+  const pt = sv.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
+  const p = pt.matrixTransform(sv.getScreenCTM().inverse());
+  const x = Math.round(p.x), y = Math.round(-p.y); // skärmen har y nedåt, skissen norr uppåt
+  if (Math.abs(x) > SKETCH_S || Math.abs(y) > SKETCH_S) return;
+  const items = parseSketch(d[k]).items;
+  if (state.skTool === 'l') {
+    if (!state.skPend || state.skPend.k !== k) { state.skPend = { k, x, y }; renderForm(); return; }
+    items.push({ t: 'l', x1: state.skPend.x, y1: state.skPend.y, x2: x, y2: y }); state.skPend = null;
+  } else items.push({ t: state.skTool, x, y });
+  d[k] = items.map(encodeItem).join('|'); touch(fm, k); renderForm();
+});
+
 // Aktiv yta för orderpaden. Markören sparas när man lämnar ytan, så att knappen sätter in ordet rätt.
 document.addEventListener('focusin', e => {
   const t = e.target; const fm = form();
@@ -1129,6 +1212,20 @@ document.addEventListener('click', e => {
     state.pad = cats; store.set('pad', cats); state.padEdit = false; renderForm(); toast('Knapparna är sparade.'); return;
   }
   if (b.dataset.act === 'pad-reset') { state.pad = PAD_DEFAULT; store.set('pad', PAD_DEFAULT); state.padEdit = false; renderForm(); toast('Standardknapparna är tillbaka.'); return; }
+  if (b.dataset.sktool !== undefined) { state.skTool = b.dataset.sktool; state.skPend = null; renderForm(); return; }
+  if (b.dataset.skundo !== undefined) {
+    const k = b.dataset.skundo; const items = parseSketch(d[k]).items; items.pop();
+    d[k] = items.map(encodeItem).join('|'); state.skPend = null; touch(fm, k); renderForm(); return;
+  }
+  if (b.dataset.skclear !== undefined) { d[b.dataset.skclear] = ''; state.skPend = null; touch(fm, b.dataset.skclear); renderForm(); return; }
+  if (b.dataset.skgps !== undefined) {
+    const k = b.dataset.skgps;
+    if (!navigator.geolocation) { toast('Platsen går inte att läsa i den här webbläsaren.'); return; }
+    navigator.geolocation.getCurrentPosition(p => {
+      d[k + 'a'] = `${p.coords.latitude.toFixed(5)},${p.coords.longitude.toFixed(5)}`; touch(fm, k + 'a'); renderForm();
+    }, () => toast('Kunde inte hämta positionen.'), { enableHighAccuracy: true, timeout: 15000 });
+    return;
+  }
   if (b.dataset.quick !== undefined) {
     // Snabbval: växla formuläret i knappraden. Högst sex.
     const id = b.dataset.quick;
