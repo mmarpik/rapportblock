@@ -583,10 +583,10 @@ const FORMS = [
     ],
   },
   {
-    id: 'SKISS', title: 'Skiss', group: 'mineringar', desc: 'Egen skiss med mina, sensor och minlinje. Ankaret är en position i lat, lon, och punkterna är meter från ankaret, norr uppåt. Skissen kan även läggas in i minprotokollen.',
+    id: 'SKISS', title: 'Skiss', group: 'mineringar', desc: 'Egen skiss med mina, sensor och minlinje. Ankaret är en position i MGRS, och punkterna är meter från ankaret, norr uppåt. Skissen kan även läggas in i minprotokollen.',
     labels: true,
     fields: [
-      { key: 'S', label: 'Skiss', say: 'Skiss', type: 'sketch', hint: 'Tryck för att sätta ut symbol. Minlinje: två tryck, start och slut. Skalan är 200 m.' },
+      { key: 'S', label: 'Skiss', say: 'Skiss', type: 'sketch', hint: 'Tryck för att sätta ut symbol. Minlinje: två tryck, start och slut. Vyn väljs under skissen.' },
     ],
   },
   {
@@ -949,9 +949,76 @@ const sketchSvg = (items, k, pend, H = 250, bg = null) => {
   return `<svg class="sketch" viewBox="${-H} ${-H} ${2 * H} ${2 * H}" ${k ? `data-sk="${esc(k)}"` : ''} role="img" aria-label="Skiss">${img}<g transform="scale(1,-1)">${grid}${inner}</g></svg>`;
 };
 // Bakgrundskarta: ett utdrag centrerat på ankaret. Sparas i den här webbläsaren (IndexedDB), så den finns offline.
-const parseAnchor = s => { const n = (s || '').split(/[\s,;]+/).filter(Boolean).map(Number); return n.length === 2 && n.every(Number.isFinite) && Math.abs(n[0]) <= 90 && Math.abs(n[1]) <= 180 ? { lat: n[0], lon: n[1] } : null; };
+// MGRS på WGS84 (UTM), samma algoritm som Karttjänst (geo/Mgrs.kt). Positioner visas och skrivs i MGRS med 1 m (5 siffror).
+const MGRS_RE = /^(\d{1,2})([CDEFGHJKLMNPQRSTUVWX])([A-HJ-NP-Z])([A-HJ-NP-V])(\d*)$/;
+const MGRS_COL = 'ABCDEFGHJKLMNPQRSTUVWXYZ', MGRS_ROW = 'ABCDEFGHJKLMNPQRSTUV', MGRS_BAND = 'CDEFGHJKLMNPQRSTUVWX';
+const UTM_A = 6378137, UTM_F = 1 / 298.257223563, UTM_K0 = 0.9996;
+const mgrsZone = (lat, lon) => (lat >= 56 && lat <= 64 && lon >= 3 && lon <= 12) ? 32 : Math.floor((lon + 180) / 6) + 1;
+const zoneCM = zone => (zone - 1) * 6 - 180 + 3;
+function utmForward(lat, lon, zone) {
+  const a = UTM_A, e2 = UTM_F * (2 - UTM_F), ep2 = e2 / (1 - e2), k0 = UTM_K0;
+  const phi = lat * Math.PI / 180, lam0 = zoneCM(zone) * Math.PI / 180, A = (lon * Math.PI / 180 - lam0) * Math.cos(phi);
+  const N = a / Math.sqrt(1 - e2 * Math.sin(phi) ** 2), T = Math.tan(phi) ** 2, C = ep2 * Math.cos(phi) ** 2;
+  const M = a * ((1 - e2 / 4 - 3 * e2 ** 2 / 64 - 5 * e2 ** 3 / 256) * phi - (3 * e2 / 8 + 3 * e2 ** 2 / 32 + 45 * e2 ** 3 / 1024) * Math.sin(2 * phi) + (15 * e2 ** 2 / 256 + 45 * e2 ** 3 / 1024) * Math.sin(4 * phi) - (35 * e2 ** 3 / 3072) * Math.sin(6 * phi));
+  const e = k0 * N * (A + (1 - T + C) * A ** 3 / 6 + (5 - 18 * T + T * T + 72 * C - 58 * ep2) * A ** 5 / 120) + 500000;
+  const n = k0 * (M + N * Math.tan(phi) * (A * A / 2 + (5 - T + 9 * C + 4 * C * C) * A ** 4 / 24 + (61 - 58 * T + T * T + 600 * C - 330 * ep2) * A ** 6 / 720));
+  return { e, n };
+}
+function utmInverse(easting, northing, zone) {
+  const a = UTM_A, e2 = UTM_F * (2 - UTM_F), ep2 = e2 / (1 - e2), k0 = UTM_K0;
+  const x = easting - 500000, mu = (northing / k0) / (a * (1 - e2 / 4 - 3 * e2 ** 2 / 64 - 5 * e2 ** 3 / 256));
+  const e1 = (1 - Math.sqrt(1 - e2)) / (1 + Math.sqrt(1 - e2));
+  const phi1 = mu + (3 * e1 / 2 - 27 * e1 ** 3 / 32) * Math.sin(2 * mu) + (21 * e1 ** 2 / 16 - 55 * e1 ** 4 / 32) * Math.sin(4 * mu) + (151 * e1 ** 3 / 96) * Math.sin(6 * mu) + (1097 * e1 ** 4 / 512) * Math.sin(8 * mu);
+  const N1 = a / Math.sqrt(1 - e2 * Math.sin(phi1) ** 2), T1 = Math.tan(phi1) ** 2, C1 = ep2 * Math.cos(phi1) ** 2;
+  const R1 = a * (1 - e2) / (1 - e2 * Math.sin(phi1) ** 2) ** 1.5, D = x / (N1 * k0);
+  const phi = phi1 - (N1 * Math.tan(phi1) / R1) * (D * D / 2 - (5 + 3 * T1 + 10 * C1 - 4 * C1 * C1 - 9 * ep2) * D ** 4 / 24 + (61 + 90 * T1 + 298 * C1 + 45 * T1 * T1 - 252 * ep2 - 3 * C1 * C1) * D ** 6 / 720);
+  const lam = zoneCM(zone) * Math.PI / 180 + (D - (1 + 2 * T1 + C1) * D ** 3 / 6 + (5 - 2 * C1 + 28 * T1 - 3 * C1 * C1 + 8 * ep2 + 24 * T1 * T1) * D ** 5 / 120) / Math.cos(phi1);
+  return { lat: phi * 180 / Math.PI, lon: lam * 180 / Math.PI };
+}
+// Kodar till MGRS. Koordinaten trunkeras till rutans sydvästra hörn. Endast norra halvklotet.
+function mgrsEncode(lat, lon, digits = 5) {
+  if (lat < 0 || lat > 84) return '';
+  const zone = mgrsZone(lat, lon), { e, n } = utmForward(lat, lon, zone);
+  const colIndex = Math.floor(e / 100000) - 1, rowIndex = Math.floor(n / 100000) % 20;
+  const rowOffset = zone % 2 === 1 ? 0 : 5, setOffset = ((zone - 1) % 3) * 8;
+  const col = MGRS_COL[setOffset + colIndex], row = MGRS_ROW[(rowIndex + rowOffset) % 20];
+  const band = MGRS_BAND[Math.min(Math.max(Math.floor((lat + 80) / 8), 0), 19)];
+  const cell = 10 ** (5 - digits);
+  const ed = Math.floor((e % 100000) / cell), nd = Math.floor((n % 100000) / cell);
+  return `${zone}${band}${col}${row}` + (digits > 0 ? String(ed).padStart(digits, '0') + String(nd).padStart(digits, '0') : '');
+}
+// Rutans sydvästra hörn i UTM, eller null vid fel format.
+function mgrsCorner(text) {
+  const m = MGRS_RE.exec((text || '').replace(/\s+/g, '').toUpperCase()); if (!m) return null;
+  const zone = +m[1]; if (zone < 1 || zone > 60) return null;
+  const [, , bandCh, colCh, rowCh, dg] = m; if (dg.length % 2) return null;
+  const digits = dg.length / 2, eT = dg.slice(0, digits), nT = dg.slice(digits);
+  const colIndex = MGRS_COL.indexOf(colCh) - ((zone - 1) % 3) * 8; if (colIndex < 0 || colIndex > 7) return null;
+  const rowOffset = zone % 2 === 1 ? 0 : 5, rowIndex = (((MGRS_ROW.indexOf(rowCh) - rowOffset) % 20) + 20) % 20;
+  const cell = 10 ** (5 - digits);
+  const e = (colIndex + 1) * 100000 + (digits ? +eT * cell : 0), nWithin = digits ? +nT * cell : 0;
+  const expKm = utmForward(-80 + MGRS_BAND.indexOf(bandCh) * 8 + 4, zoneCM(zone), zone).n / 100000;
+  const nearest = Math.floor(expKm);
+  let delta = (((rowIndex - nearest) % 20) + 20) % 20; if (delta > 10) delta -= 20;
+  return { zone, e, n: (nearest + delta) * 100000 + nWithin, cell };
+}
+// MGRS till mittpunkten i rutan (till hörnet om ingen siffra finns).
+function mgrsToLatLon(text) {
+  const c = mgrsCorner(text); if (!c) return null;
+  const half = c.cell >= 100000 ? 0 : c.cell / 2;
+  return utmInverse(c.e + half, c.n + half, c.zone);
+}
+// Ankaret accepteras som MGRS eller som "lat, lon" (äldre utkast). Returnerar { lat, lon } eller null.
+const parseAnchor = s => {
+  const t = (s || '').trim();
+  if (MGRS_RE.test(t.replace(/\s+/g, '').toUpperCase())) return mgrsToLatLon(t);
+  const n = t.split(/[\s,;]+/).filter(Boolean).map(Number);
+  return n.length === 2 && n.every(Number.isFinite) && Math.abs(n[0]) <= 90 && Math.abs(n[1]) <= 180 ? { lat: n[0], lon: n[1] } : null;
+};
 const bboxFor = (a, s) => { const half = s / 2; const dlat = half / 111320, dlon = half / (111320 * Math.cos(a.lat * Math.PI / 180)); return { s: a.lat - dlat, n: a.lat + dlat, w: a.lon - dlon, e: a.lon + dlon }; };
-const mapKey = (anchorText, s, z) => `${(anchorText || '').trim()}|${s}|${z}`;
+// Nyckeln för en karta görs av ankarets läge, så att samma punkt i MGRS eller lat/lon ger samma fil.
+const anchorKey = t => { const a = parseAnchor(t); return a ? `${a.lat.toFixed(5)},${a.lon.toFixed(5)}` : (t || '').trim(); };
+const mapKey = (anchorText, s, z) => `${anchorKey(anchorText)}|${s}|${z}`;
 const kartDb = () => new Promise((res, rej) => { const q = indexedDB.open('rb-kartor', 1); q.onupgradeneeded = () => q.result.createObjectStore('utdrag'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
 const kartGet = async key => { const db = await kartDb(); return new Promise((res, rej) => { const r = db.transaction('utdrag').objectStore('utdrag').get(key); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); };
 const kartPut = async (key, v) => { const db = await kartDb(); return new Promise((res, rej) => { const t = db.transaction('utdrag', 'readwrite'); t.objectStore('utdrag').put(v, key); t.oncomplete = () => res(); t.onerror = () => rej(t.error); }); };
@@ -1004,7 +1071,8 @@ const renderSketchField = (i, d) => {
   return `${sketchSvg(items, k, state.skPend, H, bg)}
     <div class="chips">${tools}<button data-skundo="${k}">Ångra</button><button data-skclear="${k}">Rensa</button></div>
     <div class="chips"><span class="hint">Visning</span>${views}</div>
-    <label class="lbl">Ankare, lat och lon<input type="text" data-k="${k}a" value="${esc(d[k + 'a'] || '')}" placeholder="59.33000, 18.06000" autocomplete="off"></label>
+    <label class="lbl">Ankare, MGRS<input type="text" data-k="${k}a" value="${esc(d[k + 'a'] || '')}" placeholder="33V XF 12345 67890" autocomplete="off"></label>
+    <p class="hint">MGRS med 1 m, till exempel 33V XF 12345 67890. Lat och lon går också att skriva.</p>
     <div class="chips"><button data-skgps="${k}">Hämta min position</button></div>
     <div class="chips"><span class="hint">Karta</span>${sizes}${zooms}<button data-skmap="${k}">Hämta karta</button></div>
     <p class="hint">Karta: © Lantmäteriet, Topografisk webbkarta Nedladdning, raster. CC BY 4.0. Bearbetad.</p>
@@ -1290,7 +1358,9 @@ document.addEventListener('click', e => {
     const k = b.dataset.skgps;
     if (!navigator.geolocation) { toast('Platsen går inte att läsa i den här webbläsaren.'); return; }
     navigator.geolocation.getCurrentPosition(p => {
-      d[k + 'a'] = `${p.coords.latitude.toFixed(5)},${p.coords.longitude.toFixed(5)}`; touch(fm, k + 'a'); renderForm();
+      const mg = mgrsEncode(p.coords.latitude, p.coords.longitude, 5);
+      if (!mg) { toast('Positionen kan inte anges i MGRS här.'); return; }
+      d[k + 'a'] = mg; touch(fm, k + 'a'); renderForm();
     }, () => toast('Kunde inte hämta positionen.'), { enableHighAccuracy: true, timeout: 15000 });
     return;
   }
